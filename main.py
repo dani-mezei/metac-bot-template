@@ -183,7 +183,9 @@ class FallTemplateBot2026(ForecastBot):
             elif researcher == "keenable":
                 research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
-                research = ""
+                # "model alone" version: no search. Say so plainly, so the
+                # forecaster does not read an empty report as missing news.
+                research = "No research was done for this question. Rely only on what you already know."
             else:
                 research = await self.get_llm("researcher", "llm").invoke(prompt)
             logger.info(f"Found Research for URL {question.page_url}:\n{research}")
@@ -723,8 +725,26 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
+    parser.add_argument(
+        "--bot-version",
+        type=str,
+        choices=["news", "model_alone"],
+        default="news",
+        help="news: perplexity/sonar searches the news first (default). "
+        "model_alone: no search, gpt-6-luna forecasts from what it already knows.",
+    )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
+    bot_version: Literal["news", "model_alone"] = args.bot_version
+    if bot_version == "model_alone":
+        researcher: str | GeneralLlm = "no_research"
+    else:
+        researcher = GeneralLlm(
+            model="openrouter/perplexity/sonar",
+            temperature=0.1,
+            timeout=120,
+            allowed_tries=2,
+        )
 
     check_environment(strict=True)
     publish_to_metaculus = True
@@ -738,19 +758,18 @@ if __name__ == "__main__":
         predictions_per_research_report=5,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
-        folder_to_save_reports_to="forecast_logs/",  # one JSON file per run, committed by the workflows
+        # one JSON file per run, in a folder per version; committed by the workflows
+        folder_to_save_reports_to=f"forecast_logs/{bot_version}/",
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
+        # nothing to summarize when there is no research
+        enable_summarize_research=bot_version != "model_alone",
         # gpt-6-luna has no web search of its own, so research (news search)
-        # uses perplexity/sonar. The package default researcher,
-        # openai/gpt-4o-search-preview, is no longer served by OpenRouter.
+        # uses perplexity/sonar, or nothing in the model_alone version (set above).
+        # The package default researcher, openai/gpt-4o-search-preview, is no
+        # longer served by OpenRouter.
         llms={
-            "researcher": GeneralLlm(
-                model="openrouter/perplexity/sonar",
-                temperature=0.1,
-                timeout=120,
-                allowed_tries=2,
-            ),
+            "researcher": researcher,
             "default": GeneralLlm(
                 model="openrouter/openai/gpt-6-luna",
                 temperature=0.3,
