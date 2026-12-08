@@ -150,6 +150,14 @@ class FallTemplateBot2026(ForecastBot):
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 2
 
+    # The date the prompts call "today" (YYYY-MM-DD). None means the real date.
+    # compare_versions.py sets it to a past question's freeze date, so the bot
+    # reasons as of that day and not with hindsight.
+    today_override: str | None = None
+
+    def _today(self) -> str:
+        return self.today_override or datetime.now().strftime("%Y-%m-%d")
+
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
@@ -241,7 +249,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -311,7 +319,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -389,7 +397,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             {lower_bound_message}
             {upper_bound_message}
@@ -483,7 +491,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             {lower_bound_message}
             {upper_bound_message}
@@ -711,6 +719,52 @@ class FallTemplateBot2026(ForecastBot):
         )
 
 
+BotVersion = Literal["news", "model_alone"]
+
+
+def make_bot(
+    bot_version: BotVersion,
+    publish_to_metaculus: bool,
+    folder_to_save_reports_to: str | None,
+) -> FallTemplateBot2026:
+    """The bot's settings, in one place: main.py (live runs) and
+    compare_versions.py (scoring on resolved questions) both build it here."""
+    if bot_version == "model_alone":
+        researcher: str | GeneralLlm = "no_research"
+    else:
+        # gpt-6-luna has no web search of its own, so research (news search)
+        # uses perplexity/sonar. The package default researcher,
+        # openai/gpt-4o-search-preview, is no longer served by OpenRouter.
+        researcher = GeneralLlm(
+            model="openrouter/perplexity/sonar",
+            temperature=0.1,
+            timeout=120,
+            allowed_tries=2,
+        )
+    return FallTemplateBot2026(
+        research_reports_per_question=1,
+        predictions_per_research_report=5,
+        use_research_summary_to_forecast=False,
+        publish_reports_to_metaculus=publish_to_metaculus,
+        folder_to_save_reports_to=folder_to_save_reports_to,
+        skip_previously_forecasted_questions=True,
+        extra_metadata_in_explanation=True,
+        # nothing to summarize when there is no research
+        enable_summarize_research=bot_version != "model_alone",
+        llms={
+            "researcher": researcher,
+            "default": GeneralLlm(
+                model="openrouter/openai/gpt-6-luna",
+                temperature=0.3,
+                timeout=120,
+                allowed_tries=2,
+            ),
+            "summarizer": "openrouter/openai/gpt-6-luna",
+            "parser": "openrouter/openai/gpt-6-luna",
+        },
+    )
+
+
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
@@ -735,50 +789,17 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
-    bot_version: Literal["news", "model_alone"] = args.bot_version
-    if bot_version == "model_alone":
-        researcher: str | GeneralLlm = "no_research"
-    else:
-        researcher = GeneralLlm(
-            model="openrouter/perplexity/sonar",
-            temperature=0.1,
-            timeout=120,
-            allowed_tries=2,
-        )
+    bot_version: BotVersion = args.bot_version
 
     check_environment(strict=True)
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
-    template_bot = FallTemplateBot2026(
-        research_reports_per_question=1,
-        predictions_per_research_report=5,
-        use_research_summary_to_forecast=False,
-        publish_reports_to_metaculus=publish_to_metaculus,
+    template_bot = make_bot(
+        bot_version,
+        publish_to_metaculus=publish_to_metaculus,
         # one JSON file per run, in a folder per version; committed by the workflows
         folder_to_save_reports_to=f"forecast_logs/{bot_version}/",
-        skip_previously_forecasted_questions=True,
-        extra_metadata_in_explanation=True,
-        # nothing to summarize when there is no research
-        enable_summarize_research=bot_version != "model_alone",
-        # gpt-6-luna has no web search of its own, so research (news search)
-        # uses perplexity/sonar, or nothing in the model_alone version (set above).
-        # The package default researcher, openai/gpt-4o-search-preview, is no
-        # longer served by OpenRouter.
-        llms={
-            "researcher": researcher,
-            "default": GeneralLlm(
-                model="openrouter/openai/gpt-6-luna",
-                temperature=0.3,
-                timeout=120,
-                allowed_tries=2,
-            ),
-            "summarizer": "openrouter/openai/gpt-6-luna",
-            "parser": "openrouter/openai/gpt-6-luna",
-        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
