@@ -47,9 +47,10 @@ import litellm
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
 
-# litellm's price table has no entry for gpt-6-luna, so forecasting-tools
-# cannot track its cost. Register the OpenRouter prices (USD per token,
+# litellm's price table has no entry for these models, so forecasting-tools
+# cannot track their cost. Register the OpenRouter prices (USD per token,
 # from https://openrouter.ai/api/v1/models on 2026-12-08).
+# Not tracked: perplexity/sonar also charges $0.005 per search request.
 litellm.register_model(
     {
         "openrouter/openai/gpt-6-luna": {
@@ -57,7 +58,13 @@ litellm.register_model(
             "output_cost_per_token": 0.0000005,
             "litellm_provider": "openrouter",
             "mode": "chat",
-        }
+        },
+        "openrouter/perplexity/sonar": {
+            "input_cost_per_token": 0.000001,
+            "output_cost_per_token": 0.000001,
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+        },
     }
 )
 
@@ -734,9 +741,16 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # "researcher" is not set here, so it keeps the package default
-        # (openrouter/openai/gpt-4o-search-preview): gpt-6-luna has no web search.
+        # gpt-6-luna has no web search of its own, so research (news search)
+        # uses perplexity/sonar. The package default researcher,
+        # openai/gpt-4o-search-preview, is no longer served by OpenRouter.
         llms={
+            "researcher": GeneralLlm(
+                model="openrouter/perplexity/sonar",
+                temperature=0.1,
+                timeout=120,
+                allowed_tries=2,
+            ),
             "default": GeneralLlm(
                 model="openrouter/openai/gpt-6-luna",
                 temperature=0.3,
