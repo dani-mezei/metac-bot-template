@@ -42,8 +42,24 @@ from forecasting_tools import (
 )
 from integrations.keenable_searcher import KeenableSearcher
 
+import litellm
+
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+# litellm's price table has no entry for gpt-6-luna, so forecasting-tools
+# cannot track its cost. Register the OpenRouter prices (USD per token,
+# from https://openrouter.ai/api/v1/models on 2026-12-08).
+litellm.register_model(
+    {
+        "openrouter/openai/gpt-6-luna": {
+            "input_cost_per_token": 0.0000001,
+            "output_cost_per_token": 0.0000005,
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+        }
+    }
+)
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -718,17 +734,18 @@ if __name__ == "__main__":
         folder_to_save_reports_to=None,
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        # "researcher" is not set here, so it keeps the package default
+        # (openrouter/openai/gpt-4o-search-preview): gpt-6-luna has no web search.
+        llms={
+            "default": GeneralLlm(
+                model="openrouter/openai/gpt-6-luna",
+                temperature=0.3,
+                timeout=120,
+                allowed_tries=2,
+            ),
+            "summarizer": "openrouter/openai/gpt-6-luna",
+            "parser": "openrouter/openai/gpt-6-luna",
+        },
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These
