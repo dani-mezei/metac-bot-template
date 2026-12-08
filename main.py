@@ -738,7 +738,7 @@ if __name__ == "__main__":
         predictions_per_research_report=5,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
-        folder_to_save_reports_to=None,
+        folder_to_save_reports_to="forecast_logs/",  # one JSON file per run, committed by the workflows
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
         # gpt-6-luna has no web search of its own, so research (news search)
