@@ -1,8 +1,9 @@
 import argparse
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, get_args
 
 import dotenv
 
@@ -48,6 +49,17 @@ import litellm
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+# The binary prompt asks the forecaster to end with "Probability: ZZ%".
+_PROBABILITY_LINE = re.compile(r"Probability:\s*\**\s*(\d+(?:\.\d+)?)\s*%", re.I)
+
+
+def read_probability(text: str) -> float | None:
+    """The last "Probability: NN%" in a forecast, as a decimal, or None.
+    Checked on 620 stored forecasts: matched the LLM parser on all 614 that
+    had the line; the other 6 ended with "...at **68%**" instead."""
+    matches = _PROBABILITY_LINE.findall(text)
+    return float(matches[-1]) / 100 if matches else None
 
 # litellm's price table has no entry for these models, so forecasting-tools
 # cannot track their cost. Register the OpenRouter prices (USD per token,
@@ -278,20 +290,26 @@ class FallTemplateBot2026(ForecastBot):
     ) -> ReasonedPrediction[float]:
         reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
-        parsing_instructions = clean_indents(
-            f"""
-            The text given to you is trying to give a probability forecast for a binary question.
-            {self._create_resolved_question_parsing_message()}
-            """
-        )
-        binary_prediction: BinaryPrediction = await structure_output(
-            reasoning,
-            BinaryPrediction,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
-        )
-        decimal_pred = max(0.01, min(0.99, binary_prediction.prediction_in_decimal))
+        # Read "Probability: NN%" directly; only if the forecaster did not
+        # write it, ask the parser LLM (once). The template always called the
+        # parser twice, which tripled the calls per question for nothing.
+        probability = read_probability(reasoning)
+        if probability is None:
+            parsing_instructions = clean_indents(
+                f"""
+                The text given to you is trying to give a probability forecast for a binary question.
+                {self._create_resolved_question_parsing_message()}
+                """
+            )
+            binary_prediction: BinaryPrediction = await structure_output(
+                reasoning,
+                BinaryPrediction,
+                model=self.get_llm("parser", "llm"),
+                num_validation_samples=1,
+                additional_instructions=parsing_instructions,
+            )
+            probability = binary_prediction.prediction_in_decimal
+        decimal_pred = max(0.01, min(0.99, probability))
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
@@ -724,19 +742,47 @@ class FallTemplateBot2026(ForecastBot):
         )
 
 
-BotVersion = Literal["news", "news_exa", "model_alone", "claude_sub"]
+BotVersion = Literal["news", "news_exa", "model_alone", "claude_sub", "claude_sub_exa"]
+BOT_VERSIONS: list[str] = list(get_args(BotVersion))
+# Reasoning effort levels, added to a version name as "@level" (e.g. "news_exa@high").
+LUNA_EFFORTS = ["minimal", "low", "medium", "high"]  # OpenRouter reasoning_effort
+CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
+
+
+def split_version(version: str) -> tuple[str, str | None]:
+    """"news_exa@high" -> ("news_exa", "high"); "news_exa" -> ("news_exa", None),
+    which means the model's default effort. Raises ValueError for unknown names."""
+    base, _, effort = version.partition("@")
+    if base not in BOT_VERSIONS:
+        raise ValueError(f"unknown bot version {base!r}; choose from {BOT_VERSIONS}")
+    if effort:
+        allowed = CLAUDE_EFFORTS if base.startswith("claude_sub") else LUNA_EFFORTS
+        if effort not in allowed:
+            raise ValueError(f"effort {effort!r} not available for {base}; choose from {allowed}")
+    return base, effort or None
+
+
+def version_arg(version: str) -> str:
+    """argparse type for a bot version name: checks it, shows why if it is wrong."""
+    try:
+        split_version(version)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+    return version
 
 
 def make_bot(
-    bot_version: BotVersion,
+    bot_version: str,
     publish_to_metaculus: bool,
     folder_to_save_reports_to: str | None,
 ) -> FallTemplateBot2026:
     """The bot's settings, in one place: main.py (live runs) and
-    compare_versions.py (scoring on resolved questions) both build it here."""
+    compare_versions.py (scoring on resolved questions) both build it here.
+    bot_version is one of BOT_VERSIONS, optionally with "@effort"."""
+    bot_version, effort = split_version(bot_version)
     if bot_version in ("model_alone", "claude_sub"):
         researcher: str | GeneralLlm = "no_research"
-    elif bot_version == "news_exa":
+    elif bot_version in ("news_exa", "claude_sub_exa"):
         # Exa search limited to pages published before the question date,
         # so it can be backtested without leaking the answer.
         researcher = "exa_before_date"
@@ -750,18 +796,21 @@ def make_bot(
             timeout=120,
             allowed_tries=2,
         )
-    if bot_version == "claude_sub":
+    if bot_version in ("claude_sub", "claude_sub_exa"):
         # Local testing only: Claude Sonnet 5.5 through your own Claude
         # subscription (the `claude` CLI), in place of gpt-6-luna.
-        claude = ClaudeCodeLlm()
+        claude = ClaudeCodeLlm(effort=effort)
         forecaster: str | GeneralLlm = claude
         helper: str | GeneralLlm = claude
     else:
         forecaster = GeneralLlm(
             model="openrouter/openai/gpt-6-luna",
+            # OpenRouter does not list temperature as supported for
+            # gpt-6-luna, so this is probably ignored.
             temperature=0.3,
             timeout=120,
             allowed_tries=2,
+            **({"reasoning_effort": effort} if effort else {}),
         )
         helper = "openrouter/openai/gpt-6-luna"
     return FallTemplateBot2026(
@@ -799,18 +848,20 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--bot-version",
-        type=str,
-        choices=["news", "news_exa", "model_alone", "claude_sub"],
+        type=version_arg,
         default="news",
         help="news: perplexity/sonar searches the news first (default). "
         "news_exa: Exa search, only pages published before today. "
         "model_alone: no search, gpt-6-luna forecasts from what it already knows. "
         "claude_sub: like model_alone, but Claude Sonnet 5.5 through your own "
-        "Claude subscription (local testing only, needs `claude auth login`).",
+        "Claude subscription (local testing only, needs `claude auth login`). "
+        "claude_sub_exa: claude_sub with the news_exa search. "
+        f"Add @effort for a reasoning effort (luna: {', '.join(LUNA_EFFORTS)}; "
+        f"claude_sub: {', '.join(CLAUDE_EFFORTS)}), e.g. news_exa@high.",
     )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
-    bot_version: BotVersion = args.bot_version
+    bot_version: str = args.bot_version
 
     check_environment(strict=True)
     publish_to_metaculus = True

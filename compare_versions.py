@@ -5,6 +5,14 @@ Usage:
     uv run python compare_versions.py --n 100
     uv run python compare_versions.py --n all
     uv run python compare_versions.py --versions model_alone news_exa
+    uv run python compare_versions.py --versions news_exa@high claude_sub@max   # reasoning effort
+    uv run python compare_versions.py --question-set 2026-07-19   # an earlier window
+
+Window: which ForecastBench question set to use (its date; questions are frozen
+about two weeks earlier). Set it with --question-set or the BACKTEST_QUESTION_SET
+environment variable (e.g. in .env); default 2026-10-25. An earlier set means
+longer forecasts (more time between freeze and resolution), but the freeze date
+must be after the model's training cutoff, or the model may know the answers.
 
 Data: ForecastBench (https://www.forecastbench.org, CC BY-SA 4.0). The first run
 downloads the full question set and its resolution set into data/forecastbench/raw/
@@ -27,6 +35,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import random
 import urllib.request
 from datetime import datetime, timezone
@@ -40,7 +49,9 @@ MARKET_SOURCES = {"polymarket", "kalshi", "metaculus", "manifold", "infer"}
 DATA_DIR = Path("data/forecastbench")
 RESULTS_FILE = Path("backtest_results/forecasts.jsonl")
 BASELINES = ["always_50", "market"]
-LLM_VERSIONS = ["model_alone", "news", "news_exa", "claude_sub"]
+# Training cutoff of each version's model, where known. A forecast frozen on or
+# before it may use knowledge of the outcome.
+TRAINING_CUTOFFS = {"claude_sub": "2026-06-30", "claude_sub_exa": "2026-06-30"}  # Claude Sonnet 5.5: June 2026
 
 logger = logging.getLogger("compare_versions")
 
@@ -112,17 +123,27 @@ def load_cache() -> dict[tuple[str, str], dict]:
         for line in RESULTS_FILE.read_text().splitlines():
             if line.strip():
                 record = json.loads(line)
-                cache[(record["version"], record["question_id"])] = record
+                cache[(record["version"], record["question_id"], record["as_of"])] = record
     return cache
 
 
 async def forecast_missing(version: str, questions: list[dict], cache: dict, batch_size: int) -> float:
     """Forecast the questions this version has no cached forecast for. Returns the cost."""
-    todo = [q for q in questions if (version, q["id"]) not in cache]
+    # keyed by freeze date too: the same market can be in several question sets
+    todo = [q for q in questions if (version, q["id"], q["freeze_date"]) not in cache]
     print(f"{version}: {len(questions) - len(todo)} cached, {len(todo)} to forecast")
     if not todo:
         return 0.0
-    if version == "news":
+    base, _ = main.split_version(version)
+    cutoff = TRAINING_CUTOFFS.get(base)
+    if cutoff is None:
+        print(f"  Note: {version}'s model has no known training cutoff; make sure it is before the freeze dates.")
+    elif any(q["freeze_date"] <= cutoff for q in todo):
+        print(
+            f"  Warning: {version}'s model was trained up to {cutoff}, on or after some freeze dates "
+            "here, so it may know those outcomes. Use a later --question-set."
+        )
+    if base == "news":
         print(
             "  Warning: the news search is not limited to before the freeze date "
             "(Perplexity's date filter has no effect through OpenRouter), "
@@ -171,7 +192,7 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
         with RESULTS_FILE.open("a") as f:
             for record in records:
                 f.write(json.dumps(record) + "\n")
-                cache[(version, record["question_id"])] = record
+                cache[(version, record["question_id"], record["as_of"])] = record
         print(f"  {min(start + batch_size, len(todo))}/{len(todo)} done, cost so far ${cost:.3f}")
     return cost
 
@@ -182,7 +203,7 @@ def print_scores(versions: list[str], questions: list[dict], cache: dict) -> Non
             return 0.5
         if version == "market":
             return q["market_price"]
-        record = cache.get((version, q["id"]))
+        record = cache.get((version, q["id"], q["freeze_date"]))
         return record["probability"] if record else None
 
     # Score every version on the same questions: those all of them have a forecast for.
@@ -199,10 +220,13 @@ def main_cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--n", default="50", help="number of questions, or 'all' (default 50)")
     parser.add_argument("--seed", type=int, default=0, help="sampling seed (default 0)")
-    parser.add_argument("--question-set", default="2026-10-25", help="ForecastBench set date (default 2026-10-25)")
     parser.add_argument(
-        "--versions", nargs="+", choices=LLM_VERSIONS, default=["model_alone"],
-        help="LLM versions to compare with the baselines (default: model_alone)",
+        "--question-set", default=os.getenv("BACKTEST_QUESTION_SET", "2026-10-25"),
+        help="ForecastBench set date (default: $BACKTEST_QUESTION_SET, else 2026-10-25)",
+    )
+    parser.add_argument(
+        "--versions", nargs="+", type=main.version_arg, default=["model_alone"],
+        help="LLM versions to compare with the baselines, optionally with @effort, e.g. news_exa@high (default: model_alone)",
     )
     parser.add_argument("--batch-size", type=int, default=5, help="questions forecast at once (default 5)")
     args = parser.parse_args()
@@ -213,7 +237,7 @@ def main_cli() -> None:
     random.Random(args.seed).shuffle(shuffled)
     n = len(pool) if args.n == "all" else min(int(args.n), len(pool))
     questions = shuffled[:n]
-    print(f"Using {n} of {len(pool)} resolved questions (seed {args.seed})")
+    print(f"Question set {args.question_set}: using {n} of {len(pool)} resolved questions (seed {args.seed})")
 
     cache = load_cache()
     total_cost = 0.0

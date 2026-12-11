@@ -60,6 +60,7 @@ class ClaudeCodeLlm(GeneralLlm):
         system_prompt: str = SYSTEM_PROMPT,
         timeout: float = 300,
         allowed_tries: int = 2,
+        effort: str | None = None,
     ) -> None:
         # The name is only for reports; litellm is never called.
         super().__init__(
@@ -68,6 +69,7 @@ class ClaudeCodeLlm(GeneralLlm):
         self.cli_model = cli_model
         self.system_prompt = system_prompt
         self.cli_timeout = timeout
+        self.effort = effort  # claude --effort; None = the CLI's default
         if shutil.which("claude") is None:
             raise RuntimeError("The `claude` CLI is not installed or not on PATH.")
 
@@ -121,6 +123,8 @@ class ClaudeCodeLlm(GeneralLlm):
             "--no-session-persistence",
             "--output-format", "json",
         ]
+        if self.effort:
+            args += ["--effort", self.effort]
         # Drop any CLAUDE*/ANTHROPIC* variables: an ANTHROPIC_API_KEY would be
         # billed instead of the subscription, and variables inherited from a
         # Claude Code session can break the login.
