@@ -40,7 +40,7 @@ MARKET_SOURCES = {"polymarket", "kalshi", "metaculus", "manifold", "infer"}
 DATA_DIR = Path("data/forecastbench")
 RESULTS_FILE = Path("backtest_results/forecasts.jsonl")
 BASELINES = ["always_50", "market"]
-LLM_VERSIONS = ["model_alone", "news", "news_exa"]
+LLM_VERSIONS = ["model_alone", "news", "news_exa", "claude_sub"]
 
 logger = logging.getLogger("compare_versions")
 

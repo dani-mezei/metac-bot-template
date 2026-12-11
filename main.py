@@ -42,6 +42,7 @@ from forecasting_tools import (
 )
 from integrations.keenable_searcher import KeenableSearcher
 from integrations.exa_before_date import search_before
+from integrations.claude_code_llm import ClaudeCodeLlm
 
 import litellm
 
@@ -723,7 +724,7 @@ class FallTemplateBot2026(ForecastBot):
         )
 
 
-BotVersion = Literal["news", "news_exa", "model_alone"]
+BotVersion = Literal["news", "news_exa", "model_alone", "claude_sub"]
 
 
 def make_bot(
@@ -733,7 +734,7 @@ def make_bot(
 ) -> FallTemplateBot2026:
     """The bot's settings, in one place: main.py (live runs) and
     compare_versions.py (scoring on resolved questions) both build it here."""
-    if bot_version == "model_alone":
+    if bot_version in ("model_alone", "claude_sub"):
         researcher: str | GeneralLlm = "no_research"
     elif bot_version == "news_exa":
         # Exa search limited to pages published before the question date,
@@ -749,6 +750,20 @@ def make_bot(
             timeout=120,
             allowed_tries=2,
         )
+    if bot_version == "claude_sub":
+        # Local testing only: Claude Sonnet 5.5 through your own Claude
+        # subscription (the `claude` CLI), in place of gpt-6-luna.
+        claude = ClaudeCodeLlm()
+        forecaster: str | GeneralLlm = claude
+        helper: str | GeneralLlm = claude
+    else:
+        forecaster = GeneralLlm(
+            model="openrouter/openai/gpt-6-luna",
+            temperature=0.3,
+            timeout=120,
+            allowed_tries=2,
+        )
+        helper = "openrouter/openai/gpt-6-luna"
     return FallTemplateBot2026(
         research_reports_per_question=1,
         predictions_per_research_report=5,
@@ -758,17 +773,12 @@ def make_bot(
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
         # nothing to summarize when there is no research
-        enable_summarize_research=bot_version != "model_alone",
+        enable_summarize_research=researcher != "no_research",
         llms={
             "researcher": researcher,
-            "default": GeneralLlm(
-                model="openrouter/openai/gpt-6-luna",
-                temperature=0.3,
-                timeout=120,
-                allowed_tries=2,
-            ),
-            "summarizer": "openrouter/openai/gpt-6-luna",
-            "parser": "openrouter/openai/gpt-6-luna",
+            "default": forecaster,
+            "summarizer": helper,
+            "parser": helper,
         },
     )
 
@@ -790,11 +800,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--bot-version",
         type=str,
-        choices=["news", "news_exa", "model_alone"],
+        choices=["news", "news_exa", "model_alone", "claude_sub"],
         default="news",
         help="news: perplexity/sonar searches the news first (default). "
         "news_exa: Exa search, only pages published before today. "
-        "model_alone: no search, gpt-6-luna forecasts from what it already knows.",
+        "model_alone: no search, gpt-6-luna forecasts from what it already knows. "
+        "claude_sub: like model_alone, but Claude Sonnet 5.5 through your own "
+        "Claude subscription (local testing only, needs `claude auth login`).",
     )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
