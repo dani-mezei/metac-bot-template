@@ -41,6 +41,7 @@ from forecasting_tools import (
     structure_output,
 )
 from integrations.keenable_searcher import KeenableSearcher
+from integrations.exa_before_date import search_before
 
 import litellm
 
@@ -188,6 +189,9 @@ class FallTemplateBot2026(ForecastBot):
                     use_advanced_filters=False,
                 )
                 research = await searcher.invoke(prompt)
+            elif researcher == "exa_before_date":
+                # only pages published before "today" (the freeze date in backtests)
+                research = await search_before(question.question_text, self._today())
             elif researcher == "keenable":
                 research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
@@ -719,7 +723,7 @@ class FallTemplateBot2026(ForecastBot):
         )
 
 
-BotVersion = Literal["news", "model_alone"]
+BotVersion = Literal["news", "news_exa", "model_alone"]
 
 
 def make_bot(
@@ -731,6 +735,10 @@ def make_bot(
     compare_versions.py (scoring on resolved questions) both build it here."""
     if bot_version == "model_alone":
         researcher: str | GeneralLlm = "no_research"
+    elif bot_version == "news_exa":
+        # Exa search limited to pages published before the question date,
+        # so it can be backtested without leaking the answer.
+        researcher = "exa_before_date"
     else:
         # gpt-6-luna has no web search of its own, so research (news search)
         # uses perplexity/sonar. The package default researcher,
@@ -782,9 +790,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--bot-version",
         type=str,
-        choices=["news", "model_alone"],
+        choices=["news", "news_exa", "model_alone"],
         default="news",
         help="news: perplexity/sonar searches the news first (default). "
+        "news_exa: Exa search, only pages published before today. "
         "model_alone: no search, gpt-6-luna forecasts from what it already knows.",
     )
     args = parser.parse_args()

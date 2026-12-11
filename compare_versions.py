@@ -4,7 +4,7 @@ Usage:
     uv run python compare_versions.py                  # 50 questions, model_alone vs baselines
     uv run python compare_versions.py --n 100
     uv run python compare_versions.py --n all
-    uv run python compare_versions.py --versions model_alone news
+    uv run python compare_versions.py --versions model_alone news_exa
 
 Data: ForecastBench (https://www.forecastbench.org, CC BY-SA 4.0). The first run
 downloads the full question set and its resolution set into data/forecastbench/raw/
@@ -40,7 +40,7 @@ MARKET_SOURCES = {"polymarket", "kalshi", "metaculus", "manifold", "infer"}
 DATA_DIR = Path("data/forecastbench")
 RESULTS_FILE = Path("backtest_results/forecasts.jsonl")
 BASELINES = ["always_50", "market"]
-LLM_VERSIONS = ["model_alone", "news"]
+LLM_VERSIONS = ["model_alone", "news", "news_exa"]
 
 logger = logging.getLogger("compare_versions")
 
@@ -219,7 +219,7 @@ def main_cli() -> None:
     total_cost = 0.0
     for version in args.versions:
         total_cost += asyncio.run(forecast_missing(version, questions, cache, args.batch_size))
-    print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included)")
+    print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.007 per question)")
     print_scores(BASELINES + args.versions, questions, cache)
 
 
