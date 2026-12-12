@@ -66,12 +66,32 @@ def download_json(folder: str, name: str) -> dict:
     return json.loads(path.read_text())
 
 
-def load_pool(set_date: str) -> list[dict]:
-    """All market questions of one ForecastBench set that resolved yes (1) or no (0)."""
+def load_pool(set_date: str, split: str | None = None) -> list[dict]:
+    """All market questions of one ForecastBench set that resolved yes (1) or no (0).
+    "balanced" is our own set (build_balanced_set.py); `split` picks dev or test."""
+    if set_date == "balanced":
+        questions = json.loads((DATA_DIR / "questions_balanced.json").read_text())["questions"]
+        return [q for q in questions if split is None or q["split"] == split]
     pool_file = DATA_DIR / f"questions_{set_date}.json"
     if pool_file.exists():
         return json.loads(pool_file.read_text())["questions"]
+    pool = resolved_markets(set_date)
+    pool_file.write_text(
+        json.dumps(
+            {
+                "source": f"ForecastBench question set {set_date} (https://www.forecastbench.org)",
+                "license": "CC BY-SA 4.0",
+                "questions": pool,
+            },
+            indent=1,
+        )
+    )
+    print(f"Saved {len(pool)} resolved yes/no market questions to {pool_file}")
+    return pool
 
+
+def resolved_markets(set_date: str) -> list[dict]:
+    """The market questions of one ForecastBench set that resolved yes or no."""
     question_set = download_json("question_sets", f"{set_date}-llm.json")
     resolution_set = download_json("resolution_sets", f"{set_date}_resolution_set.json")
     outcomes = {
@@ -103,17 +123,6 @@ def load_pool(set_date: str) -> list[dict]:
             }
         )
     pool.sort(key=lambda q: q["id"])
-    pool_file.write_text(
-        json.dumps(
-            {
-                "source": f"ForecastBench question set {set_date} (https://www.forecastbench.org)",
-                "license": "CC BY-SA 4.0",
-                "questions": pool,
-            },
-            indent=1,
-        )
-    )
-    print(f"Saved {len(pool)} resolved yes/no market questions to {pool_file}")
     return pool
 
 
@@ -219,6 +228,10 @@ def print_scores(versions: list[str], questions: list[dict], cache: dict) -> Non
 def main_cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--n", default="50", help="number of questions, or 'all' (default 50)")
+    parser.add_argument(
+        "--split", choices=["dev", "test"], default="dev",
+        help="with --question-set balanced: dev (to try ideas on) or test (final scores only); default dev",
+    )
     parser.add_argument("--seed", type=int, default=0, help="sampling seed (default 0)")
     parser.add_argument(
         "--question-set", default=os.getenv("BACKTEST_QUESTION_SET", "2026-10-25"),
@@ -232,12 +245,13 @@ def main_cli() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.WARNING)
-    pool = load_pool(args.question_set)
+    split = args.split if args.question_set == "balanced" else None
+    pool = load_pool(args.question_set, split)
     shuffled = pool[:]
     random.Random(args.seed).shuffle(shuffled)
     n = len(pool) if args.n == "all" else min(int(args.n), len(pool))
     questions = shuffled[:n]
-    print(f"Question set {args.question_set}: using {n} of {len(pool)} resolved questions (seed {args.seed})")
+    print(f"Question set {args.question_set}{' (' + split + ')' if split else ''}: using {n} of {len(pool)} resolved questions (seed {args.seed})")
 
     cache = load_cache()
     total_cost = 0.0
