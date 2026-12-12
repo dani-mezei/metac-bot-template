@@ -159,7 +159,7 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
             "(Perplexity's date filter has no effect through OpenRouter), "
             "so this score is optimistic."
         )
-    bot = main.make_bot(version, publish_to_metaculus=False, folder_to_save_reports_to=None)
+    bot = main.make_bot(version.split("#")[0], publish_to_metaculus=False, folder_to_save_reports_to=None)
     bot.market_prices = {q["question"]: q["market_price"] for q in questions}  # used only by "+market"
     bot.skip_previously_forecasted_questions = False
     RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)

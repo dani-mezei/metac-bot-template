@@ -859,8 +859,9 @@ CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
 
 def split_version(version: str) -> tuple[str, str | None]:
     """"news_exa@high" -> ("news_exa", "high"); "news_exa" -> ("news_exa", None),
-    which means the model's default effort. Raises ValueError for unknown names."""
-    name, _, effort = version.partition("@")
+    which means the model's default effort. Raises ValueError for unknown names.
+    A "#label" at the end only names a repeat run ("news_exa_v2#rerun1") and is ignored here."""
+    name, _, effort = version.split("#")[0].partition("@")
     base, *addons = name.split("+")
     for addon in addons:
         if addon not in VERSION_ADDONS:
