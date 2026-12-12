@@ -196,6 +196,13 @@ class FallTemplateBot2026(ForecastBot):
     json_forecaster: GeneralLlm | None = None
     query_writer: GeneralLlm | None = None
 
+    # Opt-in "+market" (backtests only): the market price on the freeze date
+    # is added to the research. compare_versions.py fills market_prices,
+    # keyed by question text. Live, Metaculus hides the community forecast,
+    # so there is no price to give.
+    show_market_price: bool = False
+    market_prices: dict[str, float] = {}
+
     def _today(self) -> str:
         return self.today_override or datetime.now().strftime("%Y-%m-%d")
 
@@ -247,6 +254,9 @@ class FallTemplateBot2026(ForecastBot):
                 research = "No research was done for this question. Rely only on what you already know."
             else:
                 research = await self.get_llm("researcher", "llm").invoke(prompt)
+            if self.show_market_price and question.question_text in self.market_prices:
+                price = self.market_prices[question.question_text]
+                research += f"\n\nOn {self._today()}, a prediction market priced this question at {price:.0%} Yes."
             logger.info(f"Found Research for URL {question.page_url}:\n{research}")
             return research
 
@@ -838,6 +848,10 @@ BotVersion = Literal[
     "news_exa_v2", "claude_sub_exa_v2",
 ]
 BOT_VERSIONS: list[str] = list(get_args(BotVersion))
+# Opt-in additions to a version name as "+name" (e.g. "news_exa_v2+market"):
+# "market" adds the freeze-date market price to the research (backtests only).
+# "+market": show the market price; "+opus": Claude Opus 5.5 in place of Sonnet 5.5.
+VERSION_ADDONS = ["market", "opus"]
 # Reasoning effort levels, added to a version name as "@level" (e.g. "news_exa@high").
 LUNA_EFFORTS = ["minimal", "low", "medium", "high"]  # OpenRouter reasoning_effort
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
@@ -846,7 +860,13 @@ CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
 def split_version(version: str) -> tuple[str, str | None]:
     """"news_exa@high" -> ("news_exa", "high"); "news_exa" -> ("news_exa", None),
     which means the model's default effort. Raises ValueError for unknown names."""
-    base, _, effort = version.partition("@")
+    name, _, effort = version.partition("@")
+    base, *addons = name.split("+")
+    for addon in addons:
+        if addon not in VERSION_ADDONS:
+            raise ValueError(f"unknown addition +{addon}; choose from {VERSION_ADDONS}")
+        if addon == "opus" and not base.startswith("claude_sub"):
+            raise ValueError("+opus only works with the claude_sub versions")
     if base not in BOT_VERSIONS:
         raise ValueError(f"unknown bot version {base!r}; choose from {BOT_VERSIONS}")
     if effort:
@@ -872,7 +892,8 @@ def make_bot(
 ) -> FallTemplateBot2026:
     """The bot's settings, in one place: main.py (live runs) and
     compare_versions.py (scoring on resolved questions) both build it here.
-    bot_version is one of BOT_VERSIONS, optionally with "@effort"."""
+    bot_version is one of BOT_VERSIONS, optionally with "+addon" and "@effort"."""
+    addons = bot_version.partition("@")[0].split("+")[1:]
     bot_version, effort = split_version(bot_version)
     if bot_version in ("model_alone", "claude_sub"):
         researcher: str | GeneralLlm = "no_research"
@@ -899,7 +920,8 @@ def make_bot(
         # subscription (the `claude` CLI), in place of gpt-6-luna.
         # Medium effort unless the version name says otherwise.
         effort = effort or "medium"
-        claude = ClaudeCodeLlm(effort=effort)
+        cli_model = "claude-opus-5-5" if "opus" in addons else "claude-sonnet-5-5"
+        claude = ClaudeCodeLlm(effort=effort, cli_model=cli_model)
         forecaster: str | GeneralLlm = claude
         helper: str | GeneralLlm = claude
     else:
@@ -917,7 +939,7 @@ def make_bot(
     def json_llm(schema: dict, name: str) -> GeneralLlm:
         """The same model as the forecaster, answering in JSON for `schema`."""
         if is_claude:
-            return ClaudeCodeLlm(effort=effort, json_schema=schema)
+            return ClaudeCodeLlm(effort=effort, json_schema=schema, cli_model=cli_model)
         return GeneralLlm(
             model="openrouter/openai/gpt-6-luna",
             timeout=120,
@@ -952,6 +974,7 @@ def make_bot(
     if bot_version.endswith("_v2"):
         bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
         bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
+    bot.show_market_price = "market" in addons
     return bot
 
 

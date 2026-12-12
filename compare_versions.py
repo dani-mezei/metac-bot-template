@@ -33,6 +33,7 @@ price was recorded), so it reasons as of that day.
 
 import argparse
 import asyncio
+import fcntl
 import json
 import logging
 import os
@@ -159,6 +160,7 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
             "so this score is optimistic."
         )
     bot = main.make_bot(version, publish_to_metaculus=False, folder_to_save_reports_to=None)
+    bot.market_prices = {q["question"]: q["market_price"] for q in questions}  # used only by "+market"
     bot.skip_previously_forecasted_questions = False
     RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     cost = 0.0
@@ -199,6 +201,8 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
                     }
                 )
         with RESULTS_FILE.open("a") as f:
+            # Lock, so two runs at once never interleave their lines.
+            fcntl.flock(f, fcntl.LOCK_EX)
             for record in records:
                 f.write(json.dumps(record) + "\n")
                 cache[(version, record["question_id"], record["as_of"])] = record
