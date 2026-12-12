@@ -195,6 +195,9 @@ class FallTemplateBot2026(ForecastBot):
     # query_writer writes the Exa search queries (QUERIES_SCHEMA).
     json_forecaster: GeneralLlm | None = None
     query_writer: GeneralLlm | None = None
+    # False for the _nosq versions: the yes/no prompt leaves out the
+    # template's "put extra weight on the status quo" instruction.
+    status_quo_weight: bool = True
 
     # Opt-in "+market" (backtests only): the market price on the freeze date
     # is added to the research. compare_versions.py fills market_prices,
@@ -352,7 +355,7 @@ class FallTemplateBot2026(ForecastBot):
             (c) A brief description of a scenario that results in a No outcome.
             (d) A brief description of a scenario that results in a Yes outcome.
 
-            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            {self._status_quo_instruction()}
             {self._get_conditional_disclaimer_if_necessary(question)}
 
             {self._final_answer_instruction()}
@@ -360,6 +363,11 @@ class FallTemplateBot2026(ForecastBot):
         )
 
         return await self._binary_prompt_to_forecast(question, prompt)
+
+    def _status_quo_instruction(self) -> str:
+        if not self.status_quo_weight:
+            return ""
+        return "You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time."
 
     def _final_answer_instruction(self) -> str:
         if self.json_forecaster is not None:
@@ -846,6 +854,8 @@ BotVersion = Literal[
     "news", "news_exa", "model_alone", "claude_sub", "claude_sub_exa",
     # v2: model-written search queries + structured (JSON) forecasts
     "news_exa_v2", "claude_sub_exa_v2",
+    # claude_sub without the prompt's "extra weight on the status quo" line
+    "claude_sub_nosq",
 ]
 BOT_VERSIONS: list[str] = list(get_args(BotVersion))
 # Opt-in additions to a version name as "+name" (e.g. "news_exa_v2+market"):
@@ -896,7 +906,7 @@ def make_bot(
     bot_version is one of BOT_VERSIONS, optionally with "+addon" and "@effort"."""
     addons = bot_version.partition("@")[0].split("+")[1:]
     bot_version, effort = split_version(bot_version)
-    if bot_version in ("model_alone", "claude_sub"):
+    if bot_version in ("model_alone", "claude_sub", "claude_sub_nosq"):
         researcher: str | GeneralLlm = "no_research"
     elif bot_version in ("news_exa", "claude_sub_exa"):
         # Exa search limited to pages published before the question date,
@@ -972,6 +982,8 @@ def make_bot(
             "parser": helper,
         },
     )
+    if bot_version.endswith("_nosq"):
+        bot.status_quo_weight = False
     if bot_version.endswith("_v2"):
         bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
         bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
@@ -1003,6 +1015,7 @@ if __name__ == "__main__":
         "claude_sub: like model_alone, but Claude Sonnet 5.5 through your own "
         "Claude subscription (local testing only, needs `claude auth login`). "
         "claude_sub_exa: claude_sub with the news_exa search. "
+        "claude_sub_nosq: claude_sub without the prompt's status-quo instruction. "
         f"Add @effort for a reasoning effort (luna: {', '.join(LUNA_EFFORTS)}; "
         f"claude_sub: {', '.join(CLAUDE_EFFORTS)}), e.g. news_exa@high.",
     )
