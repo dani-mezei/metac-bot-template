@@ -51,7 +51,7 @@ RESULTS_FILE = Path("backtest_results/forecasts.jsonl")
 BASELINES = ["always_50", "market"]
 # Training cutoff of each version's model, where known. A forecast frozen on or
 # before it may use knowledge of the outcome.
-TRAINING_CUTOFFS = {"claude_sub": "2026-06-30", "claude_sub_exa": "2026-06-30"}  # Claude Sonnet 5.5: June 2026
+TRAINING_CUTOFFS = {"claude_sub": "2026-06-30", "claude_sub_exa": "2026-06-30", "claude_sub_exa_v2": "2026-06-30"}  # Claude Sonnet 5.5: June 2026
 
 logger = logging.getLogger("compare_versions")
 

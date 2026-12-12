@@ -6,6 +6,7 @@ later edits. Here we ask for Exa's stored copy instead, drop results with no
 publish date, and check the date again ourselves.
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -125,13 +126,8 @@ async def fetch_before(query: str, before_date: str, num_results: int = 15) -> t
     return kept, dropped
 
 
-async def search_before(query: str, before_date: str, num_results: int = 15) -> str:
-    """Search Exa for `query`, keeping only pages published before `before_date`
-    (YYYY-MM-DD). Returns the results as text, one block per page."""
-    kept, dropped = await fetch_before(query, before_date, num_results)
-    # Dropped pages are logged, not shown to the forecaster: their URLs can
-    # give the answer away ("...-defeats-...-to-win-reelection").
-    logger.info(f"Exa: kept {len(kept)}, dropped {len(dropped)}: {dropped}")
+def _format(kept: list[dict], before_date: str) -> str:
+    """The pages as text for the forecaster, one block per page."""
     blocks = []
     for r in kept:
         highlights = "\n".join(f"   - {h.strip()}" for h in r.get("highlights", []))
@@ -141,3 +137,26 @@ async def search_before(query: str, before_date: str, num_results: int = 15) -> 
     if not blocks:
         return f"No search results published before {before_date}."
     return f"Search results published before {before_date}:\n\n" + "\n\n".join(blocks)
+
+
+async def search_before(query: str, before_date: str, num_results: int = 15) -> str:
+    """Search Exa for `query`, keeping only pages published before `before_date`
+    (YYYY-MM-DD). Returns the results as text, one block per page."""
+    kept, dropped = await fetch_before(query, before_date, num_results)
+    # Dropped pages are logged, not shown to the forecaster: their URLs can
+    # give the answer away ("...-defeats-...-to-win-reelection").
+    logger.info(f"Exa: kept {len(kept)}, dropped {len(dropped)}: {dropped}")
+    return _format(kept, before_date)
+
+
+async def search_before_many(queries: list[str], before_date: str, num_results: int = 8) -> str:
+    """One Exa search per query, with the same date checks as search_before.
+    The pages are merged without duplicates, newest first."""
+    results = await asyncio.gather(*(fetch_before(q, before_date, num_results) for q in queries))
+    pages: dict[str, dict] = {}
+    for kept, dropped in results:
+        logger.info(f"Exa: kept {len(kept)}, dropped {len(dropped)}: {dropped}")
+        for r in kept:
+            pages.setdefault(r.get("url"), r)
+    merged = sorted(pages.values(), key=lambda r: r["publishedDate"], reverse=True)
+    return _format(merged, before_date)

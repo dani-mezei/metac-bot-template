@@ -61,6 +61,7 @@ class ClaudeCodeLlm(GeneralLlm):
         timeout: float = 300,
         allowed_tries: int = 2,
         effort: str | None = None,
+        json_schema: dict | None = None,
     ) -> None:
         # The name is only for reports; litellm is never called.
         super().__init__(
@@ -70,6 +71,9 @@ class ClaudeCodeLlm(GeneralLlm):
         self.system_prompt = system_prompt
         self.cli_timeout = timeout
         self.effort = effort  # claude --effort; None = the CLI's default
+        # claude --json-schema: the answer is JSON matching this schema,
+        # returned as a JSON string (like OpenRouter's response_format).
+        self.json_schema = json_schema
         if shutil.which("claude") is None:
             raise RuntimeError("The `claude` CLI is not installed or not on PATH.")
 
@@ -86,8 +90,12 @@ class ClaudeCodeLlm(GeneralLlm):
             + usage.get("cache_read_input_tokens", 0)
         )
         completion_tokens = usage.get("output_tokens", 0)
+        if self.json_schema is not None:
+            data = json.dumps(output.get("structured_output") or {})
+        else:
+            data = output["result"]
         return TextTokenCostResponse(
-            data=output["result"],
+            data=data,
             prompt_tokens_used=prompt_tokens,
             completion_tokens_used=completion_tokens,
             total_tokens_used=prompt_tokens + completion_tokens,
@@ -125,6 +133,8 @@ class ClaudeCodeLlm(GeneralLlm):
         ]
         if self.effort:
             args += ["--effort", self.effort]
+        if self.json_schema is not None:
+            args += ["--json-schema", json.dumps(self.json_schema)]
         # Drop any CLAUDE*/ANTHROPIC* variables: an ANTHROPIC_API_KEY would be
         # billed instead of the subscription, and variables inherited from a
         # Claude Code session can break the login.
