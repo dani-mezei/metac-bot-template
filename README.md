@@ -1,6 +1,8 @@
 # Financial forecasting bot: Applied AI group project (Project 4)
 
-An LLM agent that answers forecasting questions with a probability and its reasons, entered in the Metaculus bot tournament. Built on the [Metaculus template bot](https://github.com/Metaculus/metac-bot-template); the template's original README follows below.
+An LLM agent that answers forecasting questions with a probability and its reasons, backtested on resolved questions against prediction market prices. Built on the [Metaculus template bot](https://github.com/Metaculus/metac-bot-template); the template's original README follows below.
+
+**Start here:** [OVERVIEW.md](OVERVIEW.md) explains what we built, how we tested it and what we found. There is also a [presentation](forecasting-bot-presentation-v2.pptx).
 
 ## Team
 

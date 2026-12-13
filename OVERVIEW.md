@@ -1,6 +1,22 @@
 # Project overview
 
-An LLM bot that answers yes/no forecasting questions ("Will X happen by date Y?") with a probability and its reasons. It is built on the [Metaculus template bot](https://github.com/Metaculus/metac-bot-template). This page sums up what we built, how we tested it, and what we found. Each choice and its reasons are in [DECISIONS.md](DECISIONS.md).
+An LLM bot that answers yes/no forecasting questions ("Will X happen by date Y?") with a probability and its reasons. It is built on the [Metaculus template bot](https://github.com/Metaculus/metac-bot-template). This page sums up what we built, how we tested it, and what we found. Each choice and its reasons are in [DECISIONS.md](DECISIONS.md), and there is a [slide deck](forecasting-bot-presentation-v2.pptx).
+
+## Who it is for
+
+Our example client is an analyst who needs a probability, with reasons, for hundreds of questions that no human team has time for. They care about three things: probabilities they can trust (we score with the Brier score, which punishes confident mistakes), reasons they can check (every forecast is stored with its reasoning), and a low cost per question.
+
+## Where things are
+
+| File | What it does |
+|---|---|
+| [`main.py`](main.py) | The bot: all versions, prompts and the live run |
+| [`integrations/exa_before_date.py`](integrations/exa_before_date.py) | News search with our leak checks |
+| [`integrations/claude_code_llm.py`](integrations/claude_code_llm.py), [`integrations/gemini_cli_llm.py`](integrations/gemini_cli_llm.py) | Run the bot on a Claude subscription or a Google AI account, for local tests |
+| [`compare_versions.py`](compare_versions.py) | Backtests versions and prints their scores |
+| [`build_balanced_set.py`](build_balanced_set.py), [`freeze_research.py`](freeze_research.py) | Build the question set, and store research so every version reads the same articles |
+| [`backtest_results/forecasts.jsonl`](backtest_results/forecasts.jsonl) | All 1,398 backtest forecasts, with reasoning, cost and timestamp |
+| [`forecast_logs/`](forecast_logs) | Logs of live runs |
 
 ## How the bot works
 
@@ -9,11 +25,11 @@ An LLM bot that answers yes/no forecasting questions ("Will X happen by date Y?"
 3. **Forecast.** The model reads the question, its resolution criteria and the articles, reasons about them, and answers in JSON: its reasoning, then a probability.
 4. **Clamp.** The probability is kept between 1% and 99%.
 
-The forecaster is gpt-6-luna through OpenRouter. For local tests, the same pipeline can use Claude Sonnet 5.5 or Opus 5.5 through a Claude subscription.
+The forecaster is gpt-6-luna through OpenRouter. For local tests, the same pipeline can use Claude Sonnet 5.5 or Opus 5.5 through a Claude subscription, or Gemini 4 Neon through a Google AI account.
 
 ## Versions
 
-Each version adds one thing to the one before, so a backtest shows what each step is worth.
+Each version builds on an earlier one, so a backtest shows what each step is worth.
 
 | Version | What it adds |
 |---|---|
@@ -21,13 +37,16 @@ Each version adds one thing to the one before, so a backtest shows what each ste
 | `news` | News search through Perplexity. The template's default, but it can't be backtested: its date filter leaked results from after the cutoff. |
 | `news_exa` | News search through Exa, only articles from before the question's date, plus our own leak checks. |
 | `news_exa_v2` | The model writes its own search queries, and answers in JSON instead of free text. One forecast per question, no research summary. |
-| `claude_sub`, `claude_sub_exa`, `claude_sub_exa_v2` | The same as above with Claude Sonnet 5.5, for local tests only. |
+| `news_exa_v3` | v2 with shorter articles, a summary of the evidence before forecasting, and a new prompt. Rejected: it scored worse than v2. |
+| `news_exa_v4` | v2 with a second round of searches and a new prompt. It did not beat v2. |
+| `claude_sub`, `claude_sub_exa`, `claude_sub_exa_v2` | `model_alone`, `news_exa` and `news_exa_v2` with Claude Sonnet 5.5, for local tests only. |
+| `gemini_sub`, `gemini_sub_exa_v2`, `gemini_sub_exa_v3` | `model_alone`, `news_exa_v2` and `news_exa_v3` through Google's `agy` CLI, with Gemini 4 Neon by default, for local tests only. |
 
-Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), `+frozen` (read stored research instead of searching; see below), `+nosq` (drop the prompt's line about weighting the status quo), `+baserate` (ask for a base rate before the news), and `#rerun1` (a repeat run, stored apart).
+Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), `+frozen` (read stored research instead of searching; see below), `+nosq` (drop the prompt's line about weighting the status quo), `+baserate` (ask for a base rate before the news), `+critique` (a second pass that argues against the first forecast), and `#rerun1` (a repeat run, stored apart).
 
 ## How we tested
 
-- **Only questions that resolved after the model's training.** Questions come from [ForecastBench](https://www.forecastbench.org) sets frozen after 22 September 2026, the release date of gpt-6-luna. Claude's training data ends in June 2026. So no model can already know the answers.
+- **Only questions that resolved after the model's training.** Questions come from [ForecastBench](https://www.forecastbench.org) sets frozen after 22 September 2026, the release date of gpt-6-luna. Claude's training data ends in June 2026. So neither can already know the answers. For Gemini 4 Neon we ran a quick check on 5 questions without news, and saw no sign that it knew them.
 - **News only from before the question's date.** See step 2 above.
 - **A balanced question set.** Our first test set (50 questions from one October set) was mostly elections from one night that moved together. We built our own set ([`build_balanced_set.py`](build_balanced_set.py)): one question per event, questions the market already saw as settled left out, and a fixed number per topic. It is split into a **dev set of 40 questions** to try ideas on, and a **test set of 80** scored once at the end.
 - **Score.** The Brier score: the squared gap between the forecast and what happened, averaged over questions. 0 is perfect, always saying 50% scores 0.250, and lower is better. Differences come with a 95% confidence interval from a paired bootstrap (5,000 resamples).
@@ -67,16 +86,20 @@ Run it yourself with `uv run python compare_versions.py --question-set balanced 
 | `news_exa_v2`, run 1 | 0.204 |
 | `news_exa_v2`, run 2 (same version again) | 0.227 |
 | `claude_sub_exa_v2` (Sonnet 5.5) | 0.227 |
+| `news_exa_v4` | 0.233 |
 | Always 50% | 0.250 |
 | `news_exa_v2@high` | 0.255 |
 | `model_alone` | 0.274 |
+| `news_exa_v3` | 0.277 |
+
+Gemini 4 Neon (`gemini_sub_exa_v2`) was only run on 20 of these questions. It scored 0.195 there, against 0.194 for Opus 5.5 and 0.197 for the market.
 
 What we learned:
 
 - **News search is the change that clearly works.** Without it, the model does worse than always saying 50%; with it, it comes close to the market.
 - **The same version can score 0.204 or 0.227.** Each run writes different search queries, so it reads different articles. On 40 questions, gaps under about 0.03 are noise, which covers most of the other changes. This is why we stopped tuning on dev and kept the test set for one final score.
 - **A stronger model helped the most of anything after news,** but not significantly: Opus 5.5 scored 0.189. It runs on a Claude subscription, which the live bot can't use.
-- **What didn't help:** pulling extreme forecasts toward 50%, higher reasoning effort, and showing the bot the market price (it mostly copied the price and added nothing).
+- **What didn't help:** the v3 and v4 pipelines, pulling extreme forecasts toward 50%, higher reasoning effort, and showing the bot the market price (it mostly copied the price and added nothing).
 
 ### Prompt tests with frozen research (dev set, 40 questions)
 
@@ -100,8 +123,8 @@ We then ran the same frozen-research protocol (2 runs each) on `gpt-6-luna`, add
 | `+critique` (adversarial second pass) | 0.231 | 0.219 | +0.010 ± 0.015 |
 | `+nosq` (no status-quo line) | 0.230 | 0.229 | +0.014 ± 0.013 |
 
-- **`+nosq` is model-dependent:** it helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014, ECE 0.103 → 0.150) because Luna already overreacts to headlines.
-- **The adversarial second pass (`+critique`) did not help on `gpt-6-luna`:** Pass 2 moved 60/80 forecasts, 50 of them simply toward 50%, hurting more often than helping (23 helped vs. 37 hurt) at 2× LLM cost.
+- **`+nosq` seems to depend on the model:** it helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014). Its calibration also got worse: the expected calibration error (ECE), the average gap between the probabilities given and how often things happened, went from 0.103 to 0.150. Our guess is that luna already overreacts to headlines. Both effects are under 2 standard errors, so they are hints, not firm findings.
+- **The adversarial second pass (`+critique`) did not help on `gpt-6-luna`:** the second pass moved 60 of 80 forecasts, 50 of them toward 50%. It made 37 worse and 23 better, with twice the model calls.
 
 ## Cost per question
 
@@ -136,12 +159,19 @@ The bot misjudges how much to trust the news, in both directions:
 - **It overreacts.** Iran–Oman Hormuz agreement: bot 72%, market 34%, resolved No.
 - **It doubts things that then happen.** Florida Amendment 3: bot 12%, market 40%, resolved Yes. Grammy nomination for Dandelion: bot 30%, market 63%, resolved Yes.
 
+## Risks in real use
+
+- **Confident mistakes.** The bot can overreact to a headline, so a person should review high-stakes calls.
+- **Scores may be optimistic.** A page can contain news from after the cutoff without showing any date, and our checks would miss it.
+- **Small test.** 80 questions are enough to show the bot beats always saying 50%, but not to separate the bot from the market or to judge single topics.
+
 ## Live entry
 
-The GitHub Actions workflow runs `main.py` every 20 minutes with the default version, `news` (Perplexity search). That is not the version we backtested.
+The bot is not entered in the Metaculus tournament. It has made one live test run, on 8 December 2026 (10 questions). The scheduled GitHub Actions workflows are in the repository but switched off. Their default version is `news` (Perplexity search), not the `news_exa_v2` we backtested, so that has to change before entering.
 
 ## Next steps
 
+- **Enter the tournament** with `news_exa_v2`, the version we backtested.
 - **Prompt tuning.** Dropping the status-quo line (`+nosq`) helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014); a base rate first (`+baserate`) and an adversarial second pass (`+critique`) did not help. Prompt gains appear model-dependent and smaller than upgrading the forecaster model.
 - **Test changes fairly.** Try them on the dev set with frozen research (`+frozen`), and run each version at least twice (`#rerun1`). The test set has been scored once and shouldn't be tuned on.
 - **Other ideas:** filter search results for relevance; average several runs; use a stronger model through OpenRouter for the live bot.
