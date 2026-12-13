@@ -80,14 +80,18 @@ def late_date_stamp(text: str, cutoff: datetime) -> str | None:
     return None
 
 
-async def fetch_before(query: str, before_date: str, num_results: int = 15) -> tuple[list[dict], list[tuple[str, str]]]:
+async def fetch_before(
+    query: str,
+    before_date: str,
+    num_results: int = 15,
+    category: str | None = "news",
+) -> tuple[list[dict], list[tuple[str, str]]]:
     """Exa results published before `before_date` (YYYY-MM-DD).
     Returns (kept results, [(url, why dropped)])."""
     cutoff = datetime.strptime(before_date, "%Y-%m-%d")
     payload = {
         "query": query,
         "type": "auto",
-        "category": "news",
         "numResults": num_results,
         # within the year before the cutoff: also skips pages Exa misdates
         # years back (seen: November 2026 articles dated 2019)
@@ -102,6 +106,8 @@ async def fetch_before(query: str, before_date: str, num_results: int = 15) -> t
             "livecrawl": "never",
         },
     }
+    if category:
+        payload["category"] = category
     headers = {"x-api-key": os.environ["EXA_API_KEY"], "content-type": "application/json"}
     async with aiohttp.ClientSession() as session:
         async with session.post(EXA_SEARCH_URL, json=payload, headers=headers) as resp:
@@ -126,14 +132,29 @@ async def fetch_before(query: str, before_date: str, num_results: int = 15) -> t
     return kept, dropped
 
 
-def _format(kept: list[dict], before_date: str) -> str:
-    """The pages as text for the forecaster, one block per page."""
+def _format(
+    kept: list[dict],
+    before_date: str,
+    max_chars_per_page: int | None = None,
+    max_total_chars: int | None = None,
+) -> str:
+    """The pages as text for the forecaster, one block per page.
+    Optional character caps keep giant articles (e.g. Substack lists) from
+    flooding the prompt while preserving the newest pages first."""
     blocks = []
+    total_chars = 0
     for r in kept:
         highlights = "\n".join(f"   - {h.strip()}" for h in r.get("highlights", []))
-        blocks.append(
-            f"[{r['publishedDate'][:10]}] {r.get('title') or 'Untitled'}\n   {r.get('url')}\n{highlights}"
+        if max_chars_per_page is not None and len(highlights) > max_chars_per_page:
+            highlights = highlights[:max_chars_per_page].rstrip() + "..."
+        block = (
+            f"[{r['publishedDate'][:10]}] {r.get('title') or 'Untitled'}\n"
+            f"   {r.get('url')}\n{highlights}"
         )
+        if max_total_chars is not None and blocks and total_chars + len(block) > max_total_chars:
+            break
+        blocks.append(block)
+        total_chars += len(block)
     if not blocks:
         return f"No search results published before {before_date}."
     return f"Search results published before {before_date}:\n\n" + "\n\n".join(blocks)
@@ -149,14 +170,58 @@ async def search_before(query: str, before_date: str, num_results: int = 15) -> 
     return _format(kept, before_date)
 
 
-async def search_before_many(queries: list[str], before_date: str, num_results: int = 8) -> str:
+async def fetch_before_many(
+    queries: list[str],
+    before_date: str,
+    num_results: int = 8,
+    category: str | None = "news",
+) -> list[dict]:
     """One Exa search per query, with the same date checks as search_before.
-    The pages are merged without duplicates, newest first."""
-    results = await asyncio.gather(*(fetch_before(q, before_date, num_results) for q in queries))
+    Returns deduplicated kept page dicts, newest first."""
+    results = await asyncio.gather(
+        *(fetch_before(q, before_date, num_results, category=category) for q in queries)
+    )
     pages: dict[str, dict] = {}
     for kept, dropped in results:
         logger.info(f"Exa: kept {len(kept)}, dropped {len(dropped)}: {dropped}")
         for r in kept:
             pages.setdefault(r.get("url"), r)
-    merged = sorted(pages.values(), key=lambda r: r["publishedDate"], reverse=True)
-    return _format(merged, before_date)
+    return sorted(pages.values(), key=lambda r: r["publishedDate"], reverse=True)
+
+
+def format_pages(
+    pages: list[dict],
+    before_date: str,
+    max_chars_per_page: int | None = None,
+    max_total_chars: int | None = None,
+) -> str:
+    """Format deduplicated Exa pages (newest first) into text for the forecaster."""
+    deduped: dict[str, dict] = {}
+    for r in pages:
+        deduped.setdefault(r.get("url"), r)
+    merged = sorted(deduped.values(), key=lambda r: r["publishedDate"], reverse=True)
+    return _format(
+        merged,
+        before_date,
+        max_chars_per_page=max_chars_per_page,
+        max_total_chars=max_total_chars,
+    )
+
+
+async def search_before_many(
+    queries: list[str],
+    before_date: str,
+    num_results: int = 8,
+    max_chars_per_page: int | None = None,
+    max_total_chars: int | None = None,
+    category: str | None = "news",
+) -> str:
+    """One Exa search per query, with the same date checks as search_before.
+    The pages are merged without duplicates, newest first."""
+    merged = await fetch_before_many(queries, before_date, num_results, category=category)
+    return _format(
+        merged,
+        before_date,
+        max_chars_per_page=max_chars_per_page,
+        max_total_chars=max_total_chars,
+    )
