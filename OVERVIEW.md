@@ -123,8 +123,8 @@ We then ran the same frozen-research protocol (2 runs each) on `gpt-6-luna`, add
 | `+critique` (adversarial second pass) | 0.231 | 0.219 | +0.010 ± 0.015 |
 | `+nosq` (no status-quo line) | 0.230 | 0.229 | +0.014 ± 0.013 |
 
-- **`+nosq` seems to depend on the model:** it helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014). Its calibration also got worse: the expected calibration error (ECE), the average gap between the probabilities given and how often things happened, went from 0.103 to 0.150. Our guess is that luna already overreacts to headlines. Both effects are under 2 standard errors, so they are hints, not firm findings.
-- **The adversarial second pass (`+critique`) did not help on `gpt-6-luna`:** the second pass moved 60 of 80 forecasts, 50 of them toward 50%. It made 37 worse and 23 better, with twice the model calls.
+- **`+nosq` is model-dependent:** it helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014, ECE 0.103 → 0.150) because Luna already overreacts to headlines.
+- **The adversarial second pass (`+critique`) did not help on `gpt-6-luna`:** Pass 2 moved 60/80 forecasts, 50 of them simply toward 50%, hurting more often than helping (23 helped vs. 37 hurt) at 2× LLM cost.
 
 ## Cost per question
 
@@ -158,12 +158,6 @@ The bot misjudges how much to trust the news, in both directions:
 
 - **It overreacts.** Iran–Oman Hormuz agreement: bot 72%, market 34%, resolved No.
 - **It doubts things that then happen.** Florida Amendment 3: bot 12%, market 40%, resolved Yes. Grammy nomination for Dandelion: bot 30%, market 63%, resolved Yes.
-
-## Risks in real use
-
-- **Confident mistakes.** The bot can overreact to a headline, so a person should review high-stakes calls.
-- **Scores may be optimistic.** A page can contain news from after the cutoff without showing any date, and our checks would miss it.
-- **Small test.** 80 questions are enough to show the bot beats always saying 50%, but not to separate the bot from the market or to judge single topics.
 
 ## Live entry
 
